@@ -8,7 +8,6 @@ clean_tbl <- tbl |>
   mutate(id = seq(from = 1, to = nrow(tbl)))|>
   select(-date_time)
 
-
 # creates a csv for manual coding. 
 set.seed(0) 
 
@@ -31,7 +30,6 @@ filled_codes|>
   select(id,class,why,everything())|>
   write_csv(file = "../clean_NCMO_data.csv")
   
-
 data <- read_csv("../clean_NCMO_data.csv")
 
 data|>
