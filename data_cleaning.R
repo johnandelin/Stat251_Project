@@ -1,7 +1,6 @@
 library(tidyverse)
-library(janitor)
 
-tbl <- read_csv("NCMO_data.csv")
+tbl <- read_csv("data/NCMO_data.csv")
 
 # cleans names for the col names and adds a unique id for each observation. 
 clean_tbl <- tbl |>
@@ -21,8 +20,25 @@ slice_sample(clean_tbl, prop = 1)|> # shuffles the data
     planning = NA,
     physical_focus = NA
   )|> # binary columns for each code
-  write_csv(file = "empty_why.csv")
+  write_csv(file = "../sentiment_codes_empty.csv")
 
+filled_codes <- read_csv("data/sentiment_codes_filled.csv")
+
+# joins the manually filled codes with the clean tbl and writes a csv
+filled_codes|>
+  select(-why)|>
+  left_join(clean_tbl, by = "id")|>
+  select(id,class,why,everything())|>
+  write_csv(file = "../clean_NCMO_data.csv")
+  
+
+data <- read_csv("../clean_NCMO_data.csv")
+
+data|>
+  str()
+
+data|>
+  head(n = 10)
 
 
 
