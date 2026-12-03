@@ -1,0 +1,284 @@
+---
+title: "NCMO Analysis"
+author:
+  - "John Andelin"
+  - "Jacob Mitchell"
+format: pdf
+df-print: kable
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+library(tidyverse)
+set.seed(3443)
+
+themes <- c("connection", "romantic_intent", "planning", "physical_focus")
+themeLabels <- c("Connection", "Romantic intent", "Planning", "Physical focus")
+
+# Beta prior used with mean 0.25 and worth 8 pseudo-observations
+aPrior <- 2
+bPrior <- 6
+nSim <- 100000
+
+# Raw data
+cleaned <- read_csv("data/NCMO_data.csv", show_col_types = FALSE) |>
+  set_names(c("date_time", "class", "why", "age", "r_status", "sex")) |>
+  mutate(id = row_number()) |>
+  select(id, class, sex)
+
+# Manual theme codes 
+codes <- read_csv("data/sentiment_codes_filled.csv", show_col_types = FALSE)
+dat <- left_join(codes, cleaned, by = "id")
+
+# Prior of delta = p1 - p2 
+priorDelta <- density(rbeta(nSim, aPrior, bPrior) - rbeta(nSim, aPrior, bPrior),
+                      from = -1, to = 1)
+```
+
+## Model
+
+In our model we compare two groups, male and female, on a binary outcome. Each observational unit is one student's survey response. Using the model:
+
+$$y_g \sim \text{Binomial}(n_g, p_g),$$
+
+where $y_g$ is the number of respondents in group $g$ with the outcome and $p_g$ is the probability of the outcome in that group. In this study each group is treated independently with a$p_g \sim \text{Beta}(2, 6)$ prior. This prior correlate to a mean of 0.25 and is the weight of 8 psuedo-observations. Therefore our posterior is $p_g \mid y_g \sim \text{Beta}(2 + y_g,\ 6 + n_g - y_g)$, and we use $\delta = p_1 - p_2$ to show the difference between groups
+
+## 1. Yes or No answer by sex
+
+The first question we were looking do answer was does the probability of answering yes differ between male or females using $\delta = p_{\text{Female}} - p_{\text{Male}}$.
+
+```{r}
+#| label: tbl-sex
+#| tbl-cap: "Probability of yes by sex"
+sexCounts <- cleaned |>
+  filter(!is.na(sex), !is.na(class)) |>
+  group_by(sex) |>
+  summarise(n = n(), y = sum(class == "Yes"))
+
+female <- filter(sexCounts, sex == "Female"); 
+male <- filter(sexCounts, sex == "Male")
+
+# Posterior of each rate
+aPostF <- aPrior + female$y
+bPostF <- bPrior + female$n - female$y
+aPostM <- aPrior + male$y
+bPostM <- bPrior + male$n - male$y
+
+# Posterior draws of delta 
+sexDiff <- rbeta(nSim, aPostF, bPostF) - rbeta(nSim, aPostM, bPostM)
+
+sexTable <- data.frame(
+  "Answered Yes",
+  sprintf("%.1f%%", 100 * aPostF / (aPostF + bPostF)),
+  sprintf("%.1f%%", 100 * aPostM / (aPostM + bPostM)),
+  sprintf("%.3f", mean(sexDiff)),
+  sprintf("(%.3f, %.3f)", quantile(sexDiff, 0.025), quantile(sexDiff, 0.975)),
+  sprintf("%.3f", mean(sexDiff > 0))
+)
+names(sexTable) <- c("Outcome", "Female rate", "Male rate", "Difference",
+                     "95% interval", "P(difference > 0)")
+
+sexTable
+```
+
+```{r}
+#| fig-width: 7
+#| fig-height: 7
+curve(dbeta(x, aPostF, bPostF), from = 0, to = 1, col = "blue", lwd = 2,
+      ylim = c(0, 10), xlab = "Probability of answering Yes", ylab = "Density",
+      main = "Answered Yes")
+curve(dbeta(x, aPostM, bPostM), add = TRUE, col = "red", lwd = 2)
+curve(dbeta(x, aPrior, bPrior), add = TRUE, col = "gray", lwd = 2)
+legend("topright", legend = c("Female", "Male", "Prior"),
+       col = c("blue", "red", "gray"), lwd = 2)
+```
+
+```{r}
+#| fig-width: 7
+#| fig-height: 4
+plot(density(sexDiff, from = -1, to = 1), col = "blue", lwd = 2,
+     xlim = c(-0.5, 0.5), ylim = c(0, 8),
+     xlab = "Difference in probability of theme mentioned", ylab = "Density",
+     main = "Answered Yes")
+lines(priorDelta, col = "red", lwd = 2)
+abline(v = 0, lty = 2)
+abline(v = quantile(sexDiff, c(0.025, 0.975)), col = "blue", lty = 3)
+legend("topright", legend = c("Prior", "Posterior", "95% interval"),
+       col = c("red", "blue", "blue"), lty = c(1, 1, 3), lwd = 2)
+```
+
+Given that the interval includes 0 and the posterior probability is close to 0.5, the sample shows no difference that answer differs based on sex.
+
+## 2. Themes by sex
+
+In our survey we allowed respondents to give a written explanation for their answer. We labeled each response and categorized them into four groups, connection, romantic intent, planning, and physical focus. We wanted to know do female and males differ on there written explanations? By using $\delta = p_{\text{Female}} - p_{\text{Male}}$ for each theme we allowed a 0 and 1 response whether the respondent mentioned the theme.
+
+```{r}
+#| label: tbl-theme-sex
+#| tbl-cap: "Posterior summary: theme mentions by sex"
+# Number of respondents mentioning each theme
+femY <- rep(0, 4); femN <- rep(0, 4)
+malY <- rep(0, 4); malN <- rep(0, 4)
+themeSexDraws <- matrix(0, nrow = nSim, ncol = 4)
+
+for (i in 1:4) {
+  mentioned <- dat[[themes[i]]]
+  femY[i] <- sum(mentioned[dat$sex == "Female"])
+  femN[i] <- sum(dat$sex == "Female")
+  malY[i] <- sum(mentioned[dat$sex == "Male"])
+  malN[i] <- sum(dat$sex == "Male")
+  themeSexDraws[, i] <- rbeta(nSim, aPrior + femY[i], bPrior + femN[i] - femY[i]) -
+    rbeta(nSim, aPrior + malY[i], bPrior + malN[i] - malY[i])
+}
+
+aPostF <- aPrior + femY; bPostF <- bPrior + femN - femY
+aPostM <- aPrior + malY; bPostM <- bPrior + malN - malY
+
+themeSexTable <- data.frame(
+  themeLabels,
+  sprintf("%.1f%%", 100 * aPostF / (aPostF + bPostF)),
+  sprintf("%.1f%%", 100 * aPostM / (aPostM + bPostM)),
+  sprintf("%.3f", colMeans(themeSexDraws)),
+  sprintf("(%.3f, %.3f)", apply(themeSexDraws, 2, quantile, 0.025),
+          apply(themeSexDraws, 2, quantile, 0.975)),
+  sprintf("%.3f", colMeans(themeSexDraws > 0))
+)
+names(themeSexTable) <- c("Outcome", "Female rate", "Male rate", "Difference",
+                          "95% interval", "P(difference > 0)")
+
+themeSexTable
+```
+
+```{r}
+#| fig-width: 6
+#| fig-height: 7
+par(mfrow = c(2, 2))
+for (i in 1:4) {
+  curve(dbeta(x, aPostF[i], bPostF[i]), from = 0, to = 1, col = "blue", lwd = 2,
+        ylim = c(0, 13), xlab = "Probability theme is mentioned",
+        ylab = "Density", main = themeLabels[i])
+  curve(dbeta(x, aPostM[i], bPostM[i]), add = TRUE, col = "red", lwd = 2)
+  curve(dbeta(x, aPrior, bPrior), add = TRUE, col = "gray", lwd = 2)
+  legend("topright", legend = c("Female", "Male", "Prior"),
+         col = c("blue", "red", "gray"), lwd = 2, cex = 0.7)
+}
+par(mfrow = c(1, 1))
+```
+
+```{r}
+#| fig-width: 6
+#| fig-height: 7
+par(mfrow = c(2, 2))
+for (i in 1:4) {
+  plot(density(themeSexDraws[, i], from = -1, to = 1), col = "blue", lwd = 2,
+       xlim = c(-0.6, 0.6), ylim = c(0, 10),
+       xlab = "Difference in P(theme mentioned): Female - Male",
+       ylab = "Density", main = themeLabels[i])
+  lines(priorDelta, col = "red", lwd = 2)
+  abline(v = 0, lty = 2)
+  abline(v = quantile(themeSexDraws[, i], c(0.025, 0.975)), col = "blue", lty = 3)
+  legend("topright", legend = c("Prior", "Posterior", "95% interval"),
+         col = c("red", "blue", "blue"), lty = c(1, 1, 3), lwd = 2, cex = 0.7)
+}
+par(mfrow = c(1, 1))
+```
+
+Once again no theme shows a clear difference between sexes. Males respondent appear to lean towards mentions romantic intent more often than females do. However; using the 95% interval for the difference we see zero is barely included. Female responds lean more towards mentions connection more, but the interval covers zero as well
+
+## 3. Themes by Yes or No answer
+
+Lastly is there a difference in explanations between respondents who say a NCMO is a date comparatively to those who say it is no? Once again we use $\delta = p_{\text{Yes}} - p_{\text{No}}$ for each theme.
+
+```{r}
+#| label: tbl-theme-class
+#| tbl-cap: "Theme mentions by Yes or No answer"
+
+
+# Number of respondents mentioning each theme 
+yesY <- rep(0, 4); yesN <- rep(0, 4)
+noY <- rep(0, 4); noN <- rep(0, 4)
+themeClassDraws <- matrix(0, nrow = nSim, ncol = 4)
+
+for (i in 1:4) {
+  mentioned <- dat[[themes[i]]]
+  yesY[i] <- sum(mentioned[dat$class == "Yes"])
+  yesN[i] <- sum(dat$class == "Yes")
+  noY[i] <- sum(mentioned[dat$class == "No"])
+  noN[i] <- sum(dat$class == "No")
+  themeClassDraws[, i] <- rbeta(nSim, aPrior + yesY[i], bPrior + yesN[i] - yesY[i]) -
+    rbeta(nSim, aPrior + noY[i], bPrior + noN[i] - noY[i])
+}
+
+aPostYes <- aPrior + yesY; bPostYes <- bPrior + yesN - yesY
+aPostNo <- aPrior + noY; bPostNo <- bPrior + noN - noY
+
+themeClassTable <- data.frame(
+  themeLabels,
+  sprintf("%.1f%%", 100 * aPostYes / (aPostYes + bPostYes)),
+  sprintf("%.1f%%", 100 * aPostNo / (aPostNo + bPostNo)),
+  sprintf("%.3f", colMeans(themeClassDraws)),
+  sprintf("(%.3f, %.3f)", apply(themeClassDraws, 2, quantile, 0.025),
+          apply(themeClassDraws, 2, quantile, 0.975)),
+  sprintf("%.3f", colMeans(themeClassDraws > 0))
+)
+names(themeClassTable) <- c("Outcome", "Yes rate", "No rate", "Difference",
+                            "95% interval", "P(difference > 0)")
+
+themeClassTable
+```
+
+```{r}
+#| fig-width: 6
+#| fig-height: 7
+par(mfrow = c(2, 2))
+for (i in 1:4) {
+  curve(dbeta(x, aPostYes[i], bPostYes[i]), from = 0, to = 1, col = "blue", lwd = 2,
+        ylim = c(0, 13), xlab = "Probability theme is mentioned",
+        ylab = "Density", main = themeLabels[i])
+  curve(dbeta(x, aPostNo[i], bPostNo[i]), add = TRUE, col = "red", lwd = 2)
+  curve(dbeta(x, aPrior, bPrior), add = TRUE, col = "gray", lwd = 2)
+  legend("topright", legend = c("Yes", "No", "Prior"),
+         col = c("blue", "red", "gray"), lwd = 2, cex = 0.7)
+}
+par(mfrow = c(1, 1))
+```
+
+```{r}
+#| fig-width: 6
+#| fig-height: 7
+par(mfrow = c(2, 2))
+for (i in 1:4) {
+  plot(density(themeClassDraws[, i], from = -1, to = 1), col = "blue", lwd = 2,
+       xlim = c(-0.9, 0.9), ylim = c(0, 10),
+       xlab = "Difference in probability of theme mentioned",
+       ylab = "Density", main = themeLabels[i])
+  lines(priorDelta, col = "red", lwd = 2)
+  abline(v = 0, lty = 2)
+  abline(v = quantile(themeClassDraws[, i], c(0.025, 0.975)), col = "blue", lty = 3)
+  legend("topright", legend = c("Prior", "Posterior", "95% interval"),
+         col = c("red", "blue", "blue"), lty = c(1, 1, 3), lwd = 2, cex = 0.7)
+}
+par(mfrow = c(1, 1))
+```
+
+It is clearly that planning is mentions far more often by yes response compared to no response. Which dramatically differs for the connection theme, where no respondents mentioned it more often. Furthermore physical focus is mention more by No respondents, but the interval barely misses zero so a difference is not certain. Based on these results it is clear people who believe NCMOs are considered dates base their response on the structure of a "date". Which include aspects such as planned, paid for, and paired off. Unlike the those who do not seen it as a date who focus on the lack of connection and a physical focus.
+
+## Limitations
+
+Our study did have some limitations which include:
+
+-   The sample we gathered was a convenience sample of BYU students so results cannot be generalized
+-   Since only 24 of our responses were yes, the Yes-group rates aren't as precise
+-   Response themes had to be generalized to fit into the theme groups we chose.
+
+## Appendix: R code
+
+```{r}
+#| ref.label: !expr knitr::all_labels()
+#| echo: true
+#| eval: false
+```
